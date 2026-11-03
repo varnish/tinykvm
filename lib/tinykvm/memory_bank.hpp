@@ -1,6 +1,6 @@
 #pragma once
 #include <array>
-#include <vector>
+#include <deque>
 #include "common.hpp"
 #include "virtual_mem.hpp"
 
@@ -46,6 +46,10 @@ struct MemoryBank {
 
 	MemoryBank(MemoryBanks&, char*, uint64_t, uint32_t n, uint16_t idx);
 	~MemoryBank();
+	/* A bank owns its mapping (unmapped by the destructor), which is
+	   installed into the VM and referenced from page tables. */
+	MemoryBank(const MemoryBank&) = delete;
+	MemoryBank& operator=(const MemoryBank&) = delete;
 };
 
 struct MemoryBanks {
@@ -82,7 +86,9 @@ private:
 	MemoryBank& allocate_new_bank(uint64_t addr, unsigned pages);
 	char* try_alloc(size_t N, bool try_hugepages);
 
-	std::vector<MemoryBank> m_mem;
+	/* A deque never moves existing banks when appending, which keeps
+	   references to them valid no matter how many banks are added. */
+	std::deque<MemoryBank> m_mem;
 	Machine& m_machine;
 	uint64_t m_arena_begin;
 	uint64_t m_arena_next;

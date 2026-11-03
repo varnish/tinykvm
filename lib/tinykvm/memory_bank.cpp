@@ -3,6 +3,7 @@
 #include "common.hpp"
 #include "machine.hpp"
 #include "virtual_mem.hpp"
+#include <algorithm>
 #include <cassert>
 #include <cstring>
 #include <malloc.h>
@@ -46,11 +47,6 @@ void MemoryBanks::set_max_pages(size_t new_max, size_t new_hugepages)
 		printf("Memory banks: %u pages, %u hugepages\n",
 			m_max_pages, m_hugepage_pages);
 	}
-	/* Reserve the maximum number of banks possible.
-	   NOTE: DO NOT modify this! Needs deque behavior. */
-	const size_t banks = (m_max_pages + MemoryBank::N_PAGES - 1) / MemoryBank::N_PAGES;
-	const size_t new_banks = banks + 1u + (this->using_hugepages() ? 1u : 0u);
-	m_mem.reserve(new_banks);
 }
 
 char* MemoryBanks::try_alloc(size_t N, bool try_hugepages)
@@ -72,19 +68,18 @@ MemoryBank& MemoryBanks::allocate_new_bank(uint64_t addr, unsigned pages)
 	if constexpr (VERBOSE_MEMORY_BANK) {
 		printf("Allocating new memory bank at 0x%lX with %u pages\n", addr, pages);
 	}
+	/* The hugepage arena is the first bank. It is sized by the caller,
+	   which limits it to the remaining working memory (in 2MB pages). */
 	const bool try_hugepages = m_mem.empty() && this->using_hugepages();
-	if (try_hugepages) {
-		pages = m_hugepage_pages;
-	}
 	char* mem = this->try_alloc(pages, try_hugepages);
-	if (mem == nullptr) {
+	if (mem == (char*)MAP_FAILED && pages > 16) {
 		pages = 16;
 		mem = this->try_alloc(pages, false);
 		this->m_hugepage_pages = 0;
 	}
 
 	const size_t size = pages * vMemory::PageSize();
-	if (mem != nullptr) {
+	if (mem != (char*)MAP_FAILED) {
 		m_mem.emplace_back(*this, mem, addr, pages, m_idx);
 
 		VirtualMem vmem { addr, mem, size };
@@ -120,7 +115,18 @@ MemoryBank& MemoryBanks::get_available_bank(size_t pages)
 			printf("Allocating new bank at 0x%lX with total pages %u/%u\n",
 				m_arena_next, m_num_pages, m_max_pages);
 		}
-		auto& bank = this->allocate_new_bank(m_arena_next, MemoryBank::N_PAGES);
+		/* The last bank only gets what remains of the limit, so that the
+		   limit is not exceeded by up to a whole bank. The limit has 2MB
+		   granularity: it is rounded up to whole 2MB pages, which keeps
+		   the banks 2MB-aligned and able to hold 2MB pages. An exact limit
+		   is not usable: once a single 4KB page is taken from a partial
+		   bank, it can no longer fit an (aligned) 2MB CoW page.
+		   The first bank is the hugepage arena, when there is one. */
+		const size_t remaining = (size_t(m_max_pages - m_num_pages)
+			+ MemoryBank::N_HUGEPAGES - 1) & ~size_t(MemoryBank::N_HUGEPAGES - 1);
+		const size_t bank_pages = std::min<size_t>(remaining,
+			(m_mem.empty() && this->using_hugepages()) ? m_hugepage_pages : MemoryBank::N_PAGES);
+		auto& bank = this->allocate_new_bank(m_arena_next, bank_pages);
 		m_num_pages += bank.n_pages;
 		m_arena_next += bank.size();
 		return bank;

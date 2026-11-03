@@ -146,9 +146,6 @@ void vCPU::init(int kvm_vcpu_id, int guest_cpu_index, Machine& machine, const Ma
 			Machine::machine_exception("Failed to KVM_CREATE_VCPU");
 		}
 	}
-	if (this->timer_id == nullptr) {
-		this->timer_id = Machine::create_vcpu_timer();
-	}
 	if (!this->m_initialized) {
 		this->m_initialized = true;
 
@@ -282,8 +279,6 @@ void vCPU::smp_init(int id, Machine& machine)
 	if (UNLIKELY(this->fd < 0)) {
 		Machine::machine_exception("Failed to KVM_CREATE_VCPU");
 	}
-	this->timer_id = Machine::create_vcpu_timer();
-
 	/* SMP vCPUs are only ever created in order to run, and so they are
 	   always mapped eagerly. */
 	this->m_initialized = true;
@@ -347,8 +342,6 @@ void vCPU::deinit()
 	}
 	delete (ShadowRegisters *)this->m_shadow_regs;
 	this->m_shadow_regs = nullptr;
-
-	timer_delete(this->timer_id);
 }
 
 vCPU::~vCPU()

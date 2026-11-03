@@ -86,44 +86,13 @@ bool vCPU::timed_out() const
 
 void vCPU::run(uint32_t ticks)
 {
-	timer_was_triggered = false;
-	this->timer_ticks = ticks;
-	if (timer_ticks != 0) {
-		const struct itimerspec its {
-			.it_interval = {
-				.tv_sec = 0, .tv_nsec = 20'000'000L
-			},
-			.it_value = {
-				.tv_sec = ticks / 1000,
-				.tv_nsec = (ticks % 1000) * 1000000L
-			}
-		};
-		timer_settime((timer_t)this->timer_id, 0, &its, nullptr);
-		if constexpr (VERBOSE_TIMER) {
-			printf("Timer %p enabled\n", timer_id);
-		}
+	/* Disarms (or restores the enclosing timeout) on any exit. */
+	const RunTimer timer { *this, ticks };
+	if constexpr (VERBOSE_TIMER) {
+		printf("Timer enabled (%u ms)\n", ticks);
 	}
-
-	try {
-		this->stopped = false;
-		while(run_once());
-	} catch (...) {
-		disable_timer();
-		throw;
-	}
-
-	disable_timer();
-}
-
-void vCPU::disable_timer()
-{
-	timer_was_triggered = false;
-	if (timer_ticks != 0) {
-		this->timer_ticks = 0;
-		struct itimerspec its;
-		__builtin_memset(&its, 0, sizeof(its));
-		timer_settime((timer_t)this->timer_id, 0, &its, nullptr);
-	}
+	this->stopped = false;
+	while(run_once());
 }
 
 long vCPU::run_once()
@@ -282,12 +251,6 @@ void vCPU::handle_exception(uint64_t intr)
 unsigned vCPU::exception_extra_offset(uint8_t)
 {
 	return 0;
-}
-
-void Machine::migrate_to_this_thread()
-{
-	timer_delete((timer_t)vcpu.timer_id);
-	vcpu.timer_id = create_vcpu_timer();
 }
 
 } // namespace tinykvm

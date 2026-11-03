@@ -2,6 +2,7 @@
 #include "common.hpp"
 #include "forward.hpp"
 #include <mutex>
+#include <time.h>
 
 namespace tinykvm
 {
@@ -35,7 +36,6 @@ namespace tinykvm
 		void run(uint32_t tix);
 		long run_once();
 		void stop() { stopped = true; }
-		void disable_timer();
 		std::string_view io_data() const;
 
 		bool is_usermode() const;
@@ -75,14 +75,33 @@ namespace tinykvm
 		bool stopped = true;
 		bool m_permanent_remote_connected = false;
 		uint8_t current_exception = 0;
+		/* The execution timeout (ms) of the current run, or 0 if none. */
 		uint32_t timer_ticks = 0;
-		void* timer_id = nullptr;
 		uint64_t last_fault_address = 0;
 		uint64_t remote_return_address = 0;
 		uint64_t remote_original_tls_base = 0;
 		std::mutex* remote_serializer = nullptr;
 
 	private:
+		/* Arms the execution timeout of one run() on the calling thread's
+		   timer, and restores the enclosing state when it goes out of scope.
+		   Everything that has to be restored lives here, per run() call, so
+		   that runs can nest: on another vCPU (a syscall handler running
+		   another VM), or on the same vCPU (remote resume). Implemented in
+		   machine.cpp, next to the thread timer, for both backends. */
+		struct RunTimer {
+			RunTimer(vCPU&, uint32_t ticks);
+			~RunTimer();
+			RunTimer(const RunTimer&) = delete;
+			RunTimer& operator=(const RunTimer&) = delete;
+		private:
+			vCPU& m_cpu;
+			const uint32_t m_prev_ticks;
+			const struct timespec m_prev_deadline;
+			const uint32_t m_prev_thread_ticks;
+			bool m_armed = false;
+		};
+
 #if !defined(TINYKVM_ARCH_ARM64)
 		/* Map kvm_run now, if it isn't already. Called on the run path only:
 		   see lazily_map_kvm_run(). */

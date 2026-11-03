@@ -22,9 +22,8 @@ namespace tinykvm {
 }
 extern "C"
 void tinykvm_timer_signal_handler(int sig) {
-	// The idea is that we will not migrate this VM while
-	// it is running. This allows using TLS to determine if
-	// the timer already expired.
+	// Each thread has its own timer, signaling only itself,
+	// so TLS tells whether the running vCPU's timer expired.
 	if (sig == SIGUSR2) {
 		tinykvm::timer_was_triggered = true;
 	}
@@ -44,56 +43,13 @@ bool vCPU::timed_out() const
 
 void vCPU::run(uint32_t ticks)
 {
-	timer_was_triggered = false;
-	this->timer_ticks = ticks;
-	if (timer_ticks != 0) {
-		const struct itimerspec its {
-			/* Interrupt every 20ms after timeout. This makes sure
-			   that we will eventually exit all blocking calls and
-			   at the end exit KVM_RUN to timeout the request. If
-			   there is a blocking loop that doesn't exit properly,
-			   the 20ms recurring interruption should not cause too
-			   much wasted CPU-time. */
-			.it_interval = {
-				.tv_sec = 0, .tv_nsec = 20'000'000L
-			},
-			/* The execution timeout. */
-			.it_value = {
-				.tv_sec = ticks / 1000,
-				.tv_nsec = (ticks % 1000) * 1000000L
-			}
-		};
-		timer_settime(this->timer_id, 0, &its, nullptr);
-		if constexpr (VERBOSE_TIMER) {
-			printf("Timer %p enabled\n", timer_id);
-		}
+	/* Disarms (or restores the enclosing timeout) on any exit. */
+	const RunTimer timer { *this, ticks };
+	if constexpr (VERBOSE_TIMER) {
+		printf("Timer enabled (%u ms)\n", ticks);
 	}
-
-	/* When an exception happens during KVM_RUN, we will need to
-	   intercept it, in order to disable the timeout timer.
-	   TODO: Convert timer disable to local destructor. */
-	try {
-		this->stopped = false;
-		while(run_once());
-	} catch (...) {
-		disable_timer();
-		throw;
-	}
-
-	disable_timer();
-}
-void vCPU::disable_timer()
-{
-	timer_was_triggered = false;
-	if (timer_ticks != 0) {
-		this->timer_ticks = 0;
-		struct itimerspec its;
-		__builtin_memset(&its, 0, sizeof(its));
-		timer_settime(this->timer_id, 0, &its, nullptr);
-		if constexpr (VERBOSE_TIMER) {
-			printf("Timer %p disabled\n", timer_id);
-		}
-	}
+	this->stopped = false;
+	while(run_once());
 }
 
 long vCPU::run_once()
@@ -121,7 +77,7 @@ long vCPU::run_once()
 		const bool timer_armed = (this->timer_ticks != 0);
 		if (timer_armed && (timer_was_triggered || run_errno == EINTR)) {
 			if constexpr (VERBOSE_TIMER) {
-				printf("Timer %p triggered\n", timer_id);
+				printf("Timer triggered (%u ms)\n", this->timer_ticks);
 			}
 			Machine::timeout_exception("Timeout Exception", this->timer_ticks);
 		} else if (run_errno == EINTR) {
@@ -680,12 +636,6 @@ unsigned vCPU::exception_extra_offset(uint8_t intr)
 	if (intr == 14) off += 8u;
 
 	return off;
-}
-
-void Machine::migrate_to_this_thread()
-{
-	timer_delete(vcpu.timer_id);
-	vcpu.timer_id = create_vcpu_timer();
 }
 
 } // tinykvm

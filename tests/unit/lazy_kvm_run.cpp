@@ -6,7 +6,7 @@
 #include <linux/kvm.h> /* struct kvm_sregs */
 extern std::vector<uint8_t> build_and_load(const std::string& code);
 static const uint64_t MAX_MEMORY = 8ul << 20; /* 8MB */
-static const uint64_t MAX_COWMEM = 3ul << 20; /* 3MB */
+static const uint64_t MAX_COWMEM = 8ul << 20; /* 8MB: the limit is enforced to 2MB granularity */
 static const std::vector<std::string> env {
 	"LC_TYPE=C", "LC_ALL=C", "USER=root"
 };

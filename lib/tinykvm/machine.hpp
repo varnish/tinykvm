@@ -358,9 +358,9 @@ struct Machine
 		m_verbose_thread_syscalls = verbose;
 	}
 
-	/* Migrates the VM to the current thread. Allows creating in
-	   one thread, and using it in another. */
-	void migrate_to_this_thread();
+	/* Execution timers belong to the thread running a vCPU, so a VM
+	   can be run from any thread. Kept for API compatibility: no-op. */
+	void migrate_to_this_thread() {}
 	/* Store non-memory VM state to the already existing cold
 	   start state area in memory. Any failure will throw an
 	   exception. The memory must have been pre-allocated. */
@@ -460,6 +460,8 @@ private:
 	static int create_kvm_vm();
 	static int kvm_fd;
 	static void* create_vcpu_timer();
+	/* The execution timer of the calling thread, created on first use. */
+	static void* current_thread_timer();
 	friend struct vCPU;
 };
 

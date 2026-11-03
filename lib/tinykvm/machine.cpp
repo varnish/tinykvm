@@ -12,7 +12,9 @@
 #include <cstring>
 #include <fcntl.h>
 #include <linux/kvm.h>
+#include <pthread.h>
 #include <sys/ioctl.h>
+#include <time.h>
 extern "C" int close(int);
 //#define KVM_VERBOSE_MEMORY
 
@@ -28,6 +30,124 @@ namespace tinykvm {
 			printf("%.*s", (int)len, buffer);
 		};
 	Machine::mmap_func_t Machine::m_mmap_func = [] (vCPU&, address_t, size_t, int, int, int, address_t) {};
+
+	/* Set by the SIGUSR2 handler (in the arch vcpu_run.cpp). */
+	extern thread_local bool timer_was_triggered;
+
+	/* Each host thread owns one execution timer that signals itself.
+	   A vCPU arms the timer of whichever thread is running it, so VMs
+	   can move between threads without re-creating any timers.
+	   The thread also tracks the absolute deadline of the innermost
+	   timed run, so that nested runs (eg. a syscall handler running
+	   another VM) are bounded by, and charged to, every outer run. */
+	struct ThreadTimer {
+		void* id = nullptr;
+		/* Absolute CLOCK_MONOTONIC deadline, or zero when no run on
+		   this thread has a timeout. */
+		struct timespec deadline {};
+		/* The timeout (in ms) of the run that owns the deadline. */
+		uint32_t ticks = 0;
+		~ThreadTimer() {
+			if (id != nullptr)
+				timer_delete((timer_t)id);
+		}
+	};
+	static thread_local ThreadTimer thread_timer;
+
+	static bool deadline_is_set(const struct timespec& ts) noexcept {
+		return ts.tv_sec != 0 || ts.tv_nsec != 0;
+	}
+	static bool deadline_before(const struct timespec& a, const struct timespec& b) noexcept {
+		return a.tv_sec < b.tv_sec || (a.tv_sec == b.tv_sec && a.tv_nsec < b.tv_nsec);
+	}
+	/* Arms the timer to fire at the absolute deadline (immediately, if the
+	   deadline has already passed), or disarms it given a zero deadline. */
+	static int set_thread_timer(void* id, const struct timespec& deadline) noexcept {
+		const struct itimerspec its {
+			/* Interrupt every 20ms after timeout. This makes sure
+			   that we will eventually exit all blocking calls and
+			   at the end exit KVM_RUN to timeout the request. If
+			   there is a blocking loop that doesn't exit properly,
+			   the 20ms recurring interruption should not cause too
+			   much wasted CPU-time. */
+			.it_interval = {
+				.tv_sec = 0,
+				.tv_nsec = deadline_is_set(deadline) ? 20'000'000L : 0L
+			},
+			.it_value = deadline
+		};
+		return timer_settime((timer_t)id, TIMER_ABSTIME, &its, nullptr);
+	}
+
+void* Machine::current_thread_timer()
+{
+	if (UNLIKELY(thread_timer.id == nullptr)) {
+		/* Timers are not inherited by fork(), but TLS is. */
+		static const int atfork = pthread_atfork(nullptr, nullptr,
+			[] { thread_timer = {}; });
+		(void)atfork;
+		thread_timer.id = create_vcpu_timer();
+	}
+	return thread_timer.id;
+}
+
+vCPU::RunTimer::RunTimer(vCPU& cpu, uint32_t ticks)
+	: m_cpu(cpu),
+	  m_prev_ticks(cpu.timer_ticks),
+	  m_prev_deadline(thread_timer.deadline),
+	  m_prev_thread_ticks(thread_timer.ticks)
+{
+	const bool enclosed = deadline_is_set(m_prev_deadline);
+	if (ticks == 0) {
+		/* An untimed run inherits the timeout of any enclosing run on this
+		   thread, whose timer keeps running. A pending expiry is kept, so
+		   that an already expired outer run is not extended. */
+		if (!enclosed)
+			timer_was_triggered = false;
+		cpu.timer_ticks = m_prev_thread_ticks;
+		return;
+	}
+
+	struct timespec deadline;
+	clock_gettime(CLOCK_MONOTONIC, &deadline);
+	deadline.tv_sec  += ticks / 1000;
+	deadline.tv_nsec += (ticks % 1000) * 1000000L;
+	if (deadline.tv_nsec >= 1000000000L) {
+		deadline.tv_sec  += 1;
+		deadline.tv_nsec -= 1000000000L;
+	}
+	/* A nested run may not outlive any outer run. */
+	if (enclosed && deadline_before(m_prev_deadline, deadline))
+		deadline = m_prev_deadline;
+
+	/* Nothing has been modified yet, so failing here leaves the thread
+	   and the vCPU exactly as they were. */
+	void* id = Machine::current_thread_timer();
+	if (UNLIKELY(set_thread_timer(id, deadline) < 0)) {
+		Machine::machine_exception("Unable to arm the execution timeout timer", errno);
+	}
+	/* An expiry from before this point is either stale or, when the outer
+	   deadline has already passed, re-delivered at once by the timer. */
+	timer_was_triggered = false;
+	this->m_armed = true;
+	thread_timer.deadline = deadline;
+	thread_timer.ticks = ticks;
+	cpu.timer_ticks = ticks;
+}
+
+vCPU::RunTimer::~RunTimer()
+{
+	timer_was_triggered = false;
+	if (m_armed) {
+		thread_timer.deadline = m_prev_deadline;
+		thread_timer.ticks = m_prev_thread_ticks;
+		/* Re-arms the outer run's absolute deadline, so that the time spent
+		   in this run was charged to it, or disarms. Restoring a setting the
+		   timer has already accepted cannot fail. */
+		set_thread_timer(thread_timer.id, m_prev_deadline);
+	}
+	m_cpu.timer_ticks = m_prev_ticks;
+}
 	static int kvm_open();
 	constexpr uint64_t PageMask = vMemory::PageSize()-1;
 

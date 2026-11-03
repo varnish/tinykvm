@@ -1,6 +1,8 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
+#include <cerrno>
+#include <time.h>
 #include <tinykvm/machine.hpp>
 extern std::pair<
 	std::string,
@@ -571,5 +573,18 @@ int main() {
 		REQUIRE(!fork.is_remote_connected());
 		REQUIRE(fork.remote_connection_count() == 10000 + (i + 1) * 100);
 		REQUIRE(is_waiting);
+	}
+
+	// Each remote resume is an untimed run nested inside the caller's
+	// timed run, on the same vCPU. Once the timed run is over, its timer
+	// must be disarmed: sleep past the deadline, which a timer left armed
+	// would interrupt (and keep interrupting every 20ms).
+	fork.timed_vmcall(fork.address_of("test_remote"), 0.5f);
+	REQUIRE(fork.return_value() == 2345);
+	{
+		struct timespec ts { .tv_sec = 0, .tv_nsec = 700'000'000L };
+		int res;
+		while ((res = nanosleep(&ts, &ts)) < 0 && errno != EINTR);
+		REQUIRE(res == 0);
 	}
 }

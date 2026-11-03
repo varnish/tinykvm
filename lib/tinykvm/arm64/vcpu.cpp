@@ -97,9 +97,6 @@ void vCPU::init(int kvm_vcpu_id, int guest_cpu_index, Machine& machine, const Ma
 			Machine::machine_exception("KVM_ARM_VCPU_INIT failed", errno);
 		}
 	}
-	if (this->timer_id == nullptr) {
-		this->timer_id = Machine::create_vcpu_timer();
-	}
 	if (this->kvm_run == nullptr) {
 		kvm_run = (struct kvm_run*) ::mmap(NULL, vcpu_mmap_size,
 			PROT_READ | PROT_WRITE, MAP_SHARED, this->fd, 0);
@@ -123,10 +120,6 @@ void vCPU::deinit()
 	if (kvm_run != nullptr) {
 		munmap(kvm_run, vcpu_mmap_size);
 		kvm_run = nullptr;
-	}
-	if (this->timer_id != nullptr) {
-		timer_delete((timer_t)this->timer_id);
-		this->timer_id = nullptr;
 	}
 }
 
