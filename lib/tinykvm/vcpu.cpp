@@ -179,13 +179,28 @@ void vCPU::init(int kvm_vcpu_id, int guest_cpu_index, Machine& machine, const Ma
 
 		// Check for UMIP, SMEP and SMAP support
 		// https://www.felixcloutier.com/x86/cpuid
-		int eax, ebx = 0, ecx = 0, edx = 0;
+		unsigned int eax = 0, ebx = 0, ecx = 0, edx = 0;
 		__cpuid(0, eax, ebx, ecx, edx);
-		__cpuid_count(7, 0, eax, ebx, ecx, edx);
-		bool has_fsgsbase = (ebx & (1 <<  0)) != 0; // EBX bit 0
-		bool has_umip = (ecx & (1 <<  2)) != 0; // ECX bit 2
-		bool has_smep = (ebx & (1 <<  7)) != 0; // EBX bit 7
-		bool has_smap = (ebx & (1 << 20)) != 0; // EBX bit 20
+		if (eax >= 7) {
+			__cpuid_count(7, 0, eax, ebx, ecx, edx);
+		} else {
+			ebx = 0;
+			ecx = 0;
+		}
+		uint32_t kvm_ebx = 0, kvm_ecx = 0;
+		for (uint32_t i = 0; i < kvm_cpuid.nent; i++) {
+			if (kvm_cpuid.entries[i].function == 7 && kvm_cpuid.entries[i].index == 0) {
+				kvm_ebx = kvm_cpuid.entries[i].ebx;
+				kvm_ecx = kvm_cpuid.entries[i].ecx;
+				break;
+			}
+		}
+		ebx &= kvm_ebx;
+		ecx &= kvm_ecx;
+		bool has_fsgsbase = (ebx & (1u <<  0)) != 0; // EBX bit 0
+		bool has_umip = (ecx & (1u <<  2)) != 0; // ECX bit 2
+		bool has_smep = (ebx & (1u <<  7)) != 0; // EBX bit 7
+		bool has_smap = (ebx & (1u << 20)) != 0; // EBX bit 20
 		if (!has_fsgsbase) {
 			throw MachineException("CPU does not support FS/GS base (too old?)");
 		}
@@ -430,10 +445,12 @@ void Machine::setup_long_mode(const MachineOptions& options)
 {
 	(void)options;
 	const auto physbase = this->memory.physbase;
+	const bool use_smap = (this->vcpu.get_special_registers().cr4 & CR4_SMAP) != 0;
 
 	setup_amd64_exceptions(
 		physbase + INTR_ASM_ADDR,
-		memory.at(physbase + IDT_ADDR), memory.at(physbase + INTR_ASM_ADDR));
+		memory.at(physbase + IDT_ADDR), memory.at(physbase + INTR_ASM_ADDR),
+		use_smap);
 	setup_amd64_segments(
 		physbase + GDT_ADDR,
 		memory.at(physbase + GDT_ADDR));
