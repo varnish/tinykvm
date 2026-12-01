@@ -2,6 +2,7 @@
 
 #include "../common.hpp"
 #include <array>
+#include <cassert>
 #include <cstdio>
 #include <cstring>
 #include <linux/kvm.h>
@@ -83,7 +84,7 @@ void setup_amd64_exception_regs(struct kvm_sregs& sregs, uint64_t addr)
 	sregs.idt.limit = sizeof(IDT) - 1;
 }
 
-void setup_amd64_exceptions(uint64_t addr, void* area, void* except_area)
+void setup_amd64_exceptions(uint64_t addr, void* area, void* except_area, bool use_smap)
 {
 	uint64_t offset = addr + interrupt_header().vm64_exception;
 	for (int i = 0; i <= 20; i++) {
@@ -97,6 +98,18 @@ void setup_amd64_exceptions(uint64_t addr, void* area, void* except_area)
 	set_exception_handler(area, 32, offset);
 	// Install exception handling code
 	std::memcpy(except_area, interrupts, sizeof(interrupts));
+	if (!use_smap) {
+		// STAC/CLAC raise #UD on CPUs without SMAP even when CR4.SMAP is clear.
+		auto* code = static_cast<uint8_t*>(except_area);
+		for (const uint16_t off : interrupts_smap_sites) {
+			assert(size_t(off) + 3 <= sizeof(interrupts) &&
+				code[off] == 0x0f && code[off + 1] == 0x01 &&
+				(code[off + 2] == 0xca || code[off + 2] == 0xcb));
+			code[off + 0] = 0x0f;
+			code[off + 1] = 0x1f;
+			code[off + 2] = 0x00;
+		}
+	}
 }
 
 TINYKVM_COLD()

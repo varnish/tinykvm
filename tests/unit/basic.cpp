@@ -1,6 +1,9 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <tinykvm/machine.hpp>
+#include <tinykvm/amd64/amd64.hpp>
+#include <tinykvm/amd64/idt.hpp>
+#include <linux/kvm.h>
 extern std::vector<uint8_t> build_and_load(const std::string& code);
 static const uint64_t MAX_MEMORY = 8ul << 20; /* 8MB */
 static const std::vector<std::string> env {
@@ -113,6 +116,48 @@ int main() {
 	});
 	machine.setup_linux({"readlinkat-check"}, env);
 	machine.run(2.0f);
+
+	REQUIRE(machine.return_value() == 0);
+}
+
+TEST_CASE("Syscalls work with non-SMAP trampoline", "[Syscall]")
+{
+	const auto binary = build_and_load(R"M(
+#define _GNU_SOURCE
+#include <time.h>
+#include <unistd.h>
+int main() {
+	struct timespec ts = {0, 0};
+	if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+		return 1;
+	if (write(1, "ok", 2) != 2)
+		return 2;
+	return 0;
+}
+)M");
+
+	tinykvm::Machine machine{binary, {.max_mem = MAX_MEMORY}};
+	auto sregs = machine.get_special_registers();
+	sregs.cr4 &= ~uint64_t(CR4_SMAP);
+	machine.set_special_registers(sregs);
+
+	auto& mem = machine.main_memory();
+	tinykvm::setup_amd64_exceptions(
+		mem.physbase + tinykvm::INTR_ASM_ADDR,
+		mem.at(mem.physbase + tinykvm::IDT_ADDR),
+		mem.at(mem.physbase + tinykvm::INTR_ASM_ADDR),
+		false);
+
+	const auto* code = reinterpret_cast<const uint8_t*>(
+		mem.at(mem.physbase + tinykvm::INTR_ASM_ADDR, 4096));
+	for (size_t i = 0; i + 2 < 4096; i++) {
+		REQUIRE_FALSE((code[i] == 0x0f && code[i + 1] == 0x01 &&
+			(code[i + 2] == 0xca || code[i + 2] == 0xcb)));
+	}
+
+	machine.set_printer([](const char*, size_t) {});
+	machine.setup_linux({"nosmap"}, env);
+	machine.run(4.0f);
 
 	REQUIRE(machine.return_value() == 0);
 }
